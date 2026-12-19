@@ -1,0 +1,75 @@
+name: Build StudyX debug APK
+
+# Runs on every push, and can be started by hand from the Actions tab.
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to publish the APK on the Releases page
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      # Phone-friendly mode: if a StudyX.zip sits in the repository root, the
+      # project is unpacked from it and built. Otherwise the repo itself is built.
+      - name: Locate project
+        id: proj
+        run: |
+          if [ -f StudyX.zip ]; then
+            mkdir -p "$RUNNER_TEMP/unzipped"
+            unzip -q -o StudyX.zip -d "$RUNNER_TEMP/unzipped"
+            SETTINGS=$(find "$RUNNER_TEMP/unzipped" -maxdepth 3 -name settings.gradle.kts | head -n 1)
+            if [ -z "$SETTINGS" ]; then
+              echo "settings.gradle.kts not found inside StudyX.zip" >&2
+              exit 1
+            fi
+            echo "dir=$(dirname "$SETTINGS")" >> "$GITHUB_OUTPUT"
+          else
+            echo "dir=$GITHUB_WORKSPACE" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build debug APK
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: gradle :app:assembleDebug --stacktrace --no-daemon
+
+      - name: Collect APK
+        run: |
+          cp "${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/StudyX-debug.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StudyX-debug-apk
+          path: ${{ runner.temp }}/StudyX-debug.apk
+          if-no-files-found: error
+
+      # A direct, single-file download link on the Releases page (easiest on a phone).
+      - name: Publish APK to the "debug-latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete debug-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create debug-latest "$RUNNER_TEMP/StudyX-debug.apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "StudyX debug build" \
+            --notes "Latest debug APK built from commit $GITHUB_SHA. Download StudyX-debug.apk and install it."
